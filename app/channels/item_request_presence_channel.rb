@@ -1,12 +1,114 @@
-require "set"
+require "securerandom"
 
+# Tracks who has an item request's chat open, so ItemRequestChatChannel can skip the new-message
+# email when the recipient is already looking at the conversation.
+#
+# Presence is tracked per subscription (one per open chat window, tab or device), not per user:
+# each subscription is a member "<user_id>:<subscription_id>" scored by when it was last seen.
+# The client refreshes its own member with a heartbeat while the chat is open. A user is active
+# while any of their subscriptions was seen within STALE_AFTER, so closing one of two tabs leaves
+# them active, and a subscription that vanished without unsubscribing (a crashed browser, a lost
+# network) stops counting once its heartbeats stop.
 class ItemRequestPresenceChannel < ApplicationCable::Channel
   REDIS_KEY_PREFIX = "item_request_presence"
-  PRESENCE_TTL = 300 # 5 minutes - users are considered inactive after this
+  # The client heartbeats every 30s (ChatSection.js); this allows for two missed beats.
+  STALE_AFTER = 90.seconds
 
-  # Fallback in-memory store for development when Redis is unavailable
-  @@fallback_active_users = {} # item_request_id => Set of user_ids
-  @@redis_available = nil
+  # Presence store backed by a Redis sorted set per item request.
+  class RedisStore
+    def initialize(redis)
+      @redis = redis
+    end
+
+    def touch(item_request_id, member, at)
+      key = key_for(item_request_id)
+      @redis.multi do |tx|
+        tx.zadd(key, at.to_f, member)
+        tx.zremrangebyscore(key, "-inf", "(#{(at - STALE_AFTER).to_f}")
+        tx.expire(key, (STALE_AFTER * 2).to_i)
+      end
+    end
+
+    def remove(item_request_id, member)
+      @redis.zrem(key_for(item_request_id), member)
+    end
+
+    def active_members(item_request_id, now)
+      @redis.zrangebyscore(key_for(item_request_id), (now - STALE_AFTER).to_f, "+inf")
+    end
+
+    private
+
+    def key_for(item_request_id)
+      "#{REDIS_KEY_PREFIX}:#{item_request_id}"
+    end
+  end
+
+  # In-process presence store, used when Redis is unavailable (local development) and in tests.
+  # It only sees subscriptions in its own process, so it is not suitable for multiple workers.
+  class MemoryStore
+    def initialize
+      @entries = {} # item_request_id => { member => last_seen }
+      @mutex = Mutex.new
+    end
+
+    def touch(item_request_id, member, at)
+      @mutex.synchronize do
+        entries = (@entries[item_request_id.to_i] ||= {})
+        entries[member] = at
+        entries.delete_if { |_, seen| seen < at - STALE_AFTER }
+      end
+    end
+
+    def remove(item_request_id, member)
+      @mutex.synchronize do
+        entries = @entries[item_request_id.to_i]
+        next unless entries
+
+        entries.delete(member)
+        @entries.delete(item_request_id.to_i) if entries.empty?
+      end
+    end
+
+    def active_members(item_request_id, now)
+      @mutex.synchronize do
+        entries = @entries[item_request_id.to_i] || {}
+        entries.select { |_, seen| seen >= now - STALE_AFTER }.keys
+      end
+    end
+  end
+
+  class << self
+    attr_writer :store
+
+    def store
+      @store ||= build_store
+    end
+
+    def is_user_active?(item_request_id, user_id)
+      active_user_ids(item_request_id).include?(user_id.to_i)
+    end
+
+    def active_user_ids(item_request_id)
+      store.active_members(item_request_id, Time.current).map { |member| member.split(":").first.to_i }.uniq
+    end
+
+    private
+
+    def build_store
+      redis = Redis.new(url: redis_url)
+      redis.ping
+      RedisStore.new(redis)
+    rescue => e
+      Rails.logger.warn "Redis unavailable for chat presence (#{e.message}). Using in-memory fallback."
+      MemoryStore.new
+    end
+
+    def redis_url
+      cable_config = ActionCable.server.config.cable rescue nil
+      cable_config&.dig(:url) || ENV.fetch("REDIS_URL", "redis://localhost:6379/1")
+    end
+  end
 
   def subscribed
     @item_request = ItemRequest.find(params[:item_request_id])
@@ -16,38 +118,25 @@ class ItemRequestPresenceChannel < ApplicationCable::Channel
       return
     end
 
+    @presence_member = "#{current_user.id}:#{SecureRandom.uuid}"
     stream_from "item_request_presence_#{params[:item_request_id]}"
 
-    # Track this user as active in Redis
     track_user_active
-
-    # Broadcast that this user is now active
     broadcast_presence_update
   end
 
   def unsubscribed
-    # Remove this user from active tracking in Redis
-    untrack_user_active
+    return unless @presence_member
 
-    # Broadcast that this user is no longer active
+    self.class.store.remove(@item_request.id, @presence_member)
     broadcast_presence_update
+  rescue => e
+    Rails.logger.warn "Failed to untrack chat presence: #{e.message}"
   end
 
+  # Called by the client every 30s while the chat is open.
   def heartbeat
-    # Backup heartbeat mechanism - refresh TTL if user is still active
-    if can_access_chat?
-      track_user_active
-    end
-  end
-
-  def self.is_user_active?(item_request_id, user_id)
-    if redis_available?
-      redis_key = "#{REDIS_KEY_PREFIX}:#{item_request_id}"
-      redis_connection.sismember(redis_key, user_id.to_s)
-    else
-      # Fallback to in-memory store
-      @@fallback_active_users[item_request_id.to_i]&.include?(user_id.to_i) || false
-    end
+    track_user_active if @presence_member && can_access_chat?
   end
 
   private
@@ -58,39 +147,13 @@ class ItemRequestPresenceChannel < ApplicationCable::Channel
   end
 
   def track_user_active
-    if redis_available?
-      redis_key = "#{REDIS_KEY_PREFIX}:#{@item_request.id}"
-      redis_connection.sadd(redis_key, current_user.id.to_s)
-      redis_connection.expire(redis_key, PRESENCE_TTL)
-    else
-      # Fallback to in-memory store
-      @@fallback_active_users[@item_request.id] ||= Set.new
-      @@fallback_active_users[@item_request.id].add(current_user.id)
-    end
-  end
-
-  def untrack_user_active
-    if redis_available?
-      redis_key = "#{REDIS_KEY_PREFIX}:#{@item_request.id}"
-      redis_connection.srem(redis_key, current_user.id.to_s)
-    else
-      # Fallback to in-memory store
-      @@fallback_active_users[@item_request.id]&.delete(current_user.id)
-      @@fallback_active_users.delete(@item_request.id) if @@fallback_active_users[@item_request.id]&.empty?
-    end
+    self.class.store.touch(@item_request.id, @presence_member, Time.current)
+  rescue => e
+    Rails.logger.warn "Failed to track chat presence: #{e.message}"
   end
 
   def broadcast_presence_update
-    # Get all active users for this item request
-    active_user_ids = if redis_available?
-      redis_key = "#{REDIS_KEY_PREFIX}:#{@item_request.id}"
-      redis_connection.smembers(redis_key).map(&:to_i)
-    else
-      # Fallback to in-memory store
-      (@@fallback_active_users[@item_request.id] || Set.new).to_a
-    end
-
-    active_users = User.where(id: active_user_ids)
+    active_users = User.where(id: self.class.active_user_ids(@item_request.id))
 
     ActionCable.server.broadcast(
       "item_request_presence_#{params[:item_request_id]}",
@@ -99,72 +162,7 @@ class ItemRequestPresenceChannel < ApplicationCable::Channel
         users: active_users.map { |user| { id: user.id, name: user.display_name } }
       }
     )
-  end
-
-  def redis_connection
-    @redis_connection ||= begin
-      redis_url = get_redis_url
-      Redis.new(url: redis_url)
-    rescue Redis::CannotConnectError => e
-      Rails.logger.warn "Redis connection failed: #{e.message}. Using in-memory fallback for presence tracking."
-      mark_redis_unavailable
-      nil
-    end
-  end
-
-  def self.redis_connection
-    @redis_connection ||= begin
-      redis_url = get_redis_url
-      Redis.new(url: redis_url)
-    rescue Redis::CannotConnectError => e
-      Rails.logger.warn "Redis connection failed: #{e.message}. Using in-memory fallback for presence tracking."
-      mark_redis_unavailable
-      nil
-    end
-  end
-
-  def redis_available?
-    self.class.redis_available?
-  end
-
-  def self.redis_available?
-    return @@redis_available unless @@redis_available.nil?
-
-    # Test Redis connection
-    begin
-      redis_url = get_redis_url
-      test_conn = Redis.new(url: redis_url)
-      test_conn.ping
-      test_conn.quit
-      @@redis_available = true
-    rescue => e
-      Rails.logger.warn "Redis check failed: #{e.message}. Using in-memory fallback."
-      @@redis_available = false
-    end
-
-    @@redis_available
-  end
-
-  def self.mark_redis_unavailable
-    @@redis_available = false
-  end
-
-  def self.get_redis_url
-    # Try to get from ActionCable config first
-    cable_config = ActionCable.server.config.cable rescue nil
-    if cable_config && cable_config[:url]
-      return cable_config[:url]
-    end
-
-    # Fallback to environment variable or default
-    if Rails.env.production?
-      ENV.fetch("REDIS_URL", "redis://localhost:6379/1")
-    else
-      ENV.fetch("REDIS_URL", "redis://localhost:6379/1")
-    end
-  end
-
-  def get_redis_url
-    self.class.get_redis_url
+  rescue => e
+    Rails.logger.warn "Failed to broadcast chat presence: #{e.message}"
   end
 end

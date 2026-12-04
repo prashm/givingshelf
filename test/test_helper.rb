@@ -10,6 +10,9 @@ module ActiveSupport
     # Setup all fixtures in test/fixtures/*.yml for all tests in alphabetical order.
     fixtures :all
 
+    # Chat presence is kept in-process during tests, empty for each test, instead of in Redis.
+    setup { ItemRequestPresenceChannel.store = ItemRequestPresenceChannel::MemoryStore.new }
+
     # Add more helper methods to be used by all tests here...
   end
 end

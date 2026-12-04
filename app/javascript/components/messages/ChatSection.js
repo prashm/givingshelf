@@ -29,7 +29,7 @@ const ChatSection = ({ itemRequestId, currentUser, otherUser, writable = true, c
   const messagesEndRef = useRef(null);
   const chatSubscriptionRef = useRef(null);
   const presenceSubscriptionRef = useRef(null);
-  const backupHeartbeatIntervalRef = useRef(null);
+  const heartbeatIntervalRef = useRef(null);
   const typingTimeoutRef = useRef(null);
   const typingIndicatorTimeoutRef = useRef(null);
   const onEventRef = useRef(onEvent);
@@ -121,8 +121,8 @@ const ChatSection = ({ itemRequestId, currentUser, otherUser, writable = true, c
           {
             connected: () => {
               setIsPresenceSubscribed(true);
-              // Stop backup heartbeat if subscription succeeds
-              stopBackupHeartbeat();
+              // Keep this window marked as present while the chat is open
+              startHeartbeat();
             },
             received: (data) => {
               if (data.type === 'presence' && data.users) {
@@ -132,13 +132,12 @@ const ChatSection = ({ itemRequestId, currentUser, otherUser, writable = true, c
             disconnected: () => {
               setIsPresenceSubscribed(false);
               setActiveUsers([]);
-              // Start backup heartbeat if subscription disconnects
-              startBackupHeartbeat();
+              // Action Cable resubscribes on reconnect, which restarts the heartbeat
+              stopHeartbeat();
             },
             rejected: () => {
               console.warn('Presence channel subscription rejected');
-              // Start backup heartbeat if subscription is rejected
-              startBackupHeartbeat();
+              stopHeartbeat();
             }
           }
         );
@@ -160,7 +159,7 @@ const ChatSection = ({ itemRequestId, currentUser, otherUser, writable = true, c
       if (presenceSubscriptionRef.current) {
         presenceSubscriptionRef.current.unsubscribe();
       }
-      stopBackupHeartbeat();
+      stopHeartbeat();
       if (typingTimeoutRef.current) {
         clearTimeout(typingTimeoutRef.current);
       }
@@ -172,33 +171,30 @@ const ChatSection = ({ itemRequestId, currentUser, otherUser, writable = true, c
     // would resubscribe (and could drop a broadcast) each time the status changes.
   }, [itemRequestId, currentUser?.id, otherUser?.id]);
 
-  // Backup heartbeat mechanism - only runs if ActionCable subscription fails
-  const startBackupHeartbeat = () => {
-    // Only start if not already running
-    if (backupHeartbeatIntervalRef.current) {
+  // Presence heartbeat: while the presence subscription is connected, tell the server every 30s
+  // that this window still has the chat open. The server treats a window as gone after 90s
+  // without one (ItemRequestPresenceChannel::STALE_AFTER), and only emails the other party about
+  // a new message when none of their windows is present.
+  const startHeartbeat = () => {
+    if (heartbeatIntervalRef.current) {
       return;
     }
 
-    console.log('Starting backup heartbeat for presence tracking');
-    
-    // Send heartbeat every 45 seconds (less than 60s TTL to be safe)
-    backupHeartbeatIntervalRef.current = setInterval(() => {
-      // Try to send heartbeat via presence channel if it exists
+    heartbeatIntervalRef.current = setInterval(() => {
       if (presenceSubscriptionRef.current) {
         try {
-          presenceSubscriptionRef.current.send({ type: 'heartbeat' });
+          presenceSubscriptionRef.current.perform('heartbeat');
         } catch (err) {
-          console.warn('Failed to send backup heartbeat:', err);
+          console.warn('Failed to send presence heartbeat:', err);
         }
       }
-    }, 45000); // 45 seconds
+    }, 30000);
   };
 
-  const stopBackupHeartbeat = () => {
-    if (backupHeartbeatIntervalRef.current) {
-      clearInterval(backupHeartbeatIntervalRef.current);
-      backupHeartbeatIntervalRef.current = null;
-      console.log('Stopped backup heartbeat');
+  const stopHeartbeat = () => {
+    if (heartbeatIntervalRef.current) {
+      clearInterval(heartbeatIntervalRef.current);
+      heartbeatIntervalRef.current = null;
     }
   };
 
