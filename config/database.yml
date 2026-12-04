@@ -18,12 +18,6 @@ test:
   password: <%= ENV.fetch("DATABASE_PASSWORD", "") %>
   host: <%= ENV.fetch("DATABASE_HOST", "localhost") %>
 
-bookshare:
-  <<: *default
-  database: <%= ENV.fetch("BOOKSHARE_DB_NAME", "bookshare_dev") %>
-  username: <%= ENV.fetch("BOOKSHARE_DB_USERNAME", "bs_user") %>
-  password: <%= ENV.fetch("BOOKSHARE_DB_PASSWORD", "") %>
-
 # Store production database in the storage/ directory, which by default
 # is mounted as a persistent Docker volume in config/deploy.yml.
 production:
