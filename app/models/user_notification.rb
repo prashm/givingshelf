@@ -8,6 +8,9 @@ class UserNotification < ApplicationRecord
   # ...and the notices to an item's other open requesters (notifiable: the event that caused them).
   KIND_OTHER_CHOSEN = "other_chosen"
   KIND_AVAILABLE_AGAIN = "available_again"
+  # GS-27: one "messages you may have missed" email per run of unread chat messages (notifiable:
+  # the run's first message).
+  KIND_MISSED_MESSAGES = "missed_messages"
 
   belongs_to :user
   belongs_to :notifiable, polymorphic: true

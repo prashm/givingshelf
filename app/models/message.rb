@@ -35,6 +35,10 @@ class Message < ApplicationRecord
 
   scope :recent, -> { order(created_at: :desc) }
   scope :transitions, -> { where.not(request_transition_status: nil) }
+  # Plain chat messages, without status-change events.
+  scope :chat, -> { where(request_transition_status: nil) }
+  # Not yet seen by the other participant (GS-27).
+  scope :unread, -> { where(read_at: nil) }
 
   def transition?
     request_transition_status.present?

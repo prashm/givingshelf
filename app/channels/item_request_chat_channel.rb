@@ -44,8 +44,19 @@ class ItemRequestChatChannel < ApplicationCable::Channel
       { type: "message", message: ItemRequestService.message_json(message) }
     )
 
-    # Check if recipient is active and handle email notification
-    handle_message_notification(message)
+    # Email the recipient later if they haven't read it by then (GS-27)
+    ItemRequestService.new(@item_request).queue_missed_messages_check!(message)
+  end
+
+  # The client has shown this user the thread up to message `up_to_id` (GS-27).
+  def mark_read(data)
+    @item_request = ItemRequest.find(params[:item_request_id])
+    return unless can_access_chat?
+
+    up_to_id = Integer(data["up_to_id"], exception: false)
+    return unless up_to_id&.positive?
+
+    ItemRequestService.new(@item_request).mark_messages_read!(current_user, up_to_id)
   end
 
   def typing(data)
@@ -75,23 +86,5 @@ class ItemRequestChatChannel < ApplicationCable::Channel
   def can_access_chat?
     return false unless current_user
     @item_request.requester == current_user || @item_request.owner == current_user
-  end
-
-  def handle_message_notification(message)
-    # Determine the recipient (the other user in the conversation)
-    recipient = message.user == @item_request.requester ? @item_request.owner : @item_request.requester
-
-    # Check if recipient is currently active using the presence channel class method
-    begin
-      recipient_active = ItemRequestPresenceChannel.is_user_active?(@item_request.id, recipient.id)
-    rescue => e
-      Rails.logger.warn "Failed to check user presence: #{e.message}. Assuming inactive."
-      recipient_active = false
-    end
-
-    # Only send email if recipient is not active
-    unless recipient_active
-      MessageNotificationJob.perform_later(message.id, recipient.id)
-    end
   end
 end

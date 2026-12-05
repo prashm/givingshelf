@@ -1,0 +1,14 @@
+<p>Hi <%= @recipient.display_name %>,</p>
+<p>
+  <%= @senders %> sent you <%= pluralize(@count, "message") %> about <strong><%= @item.title %></strong>
+  that you haven't read yet.
+</p>
+<% if @earlier_count > 0 %>
+  <p style="color:#6b7280;font-size:14px">Here are the latest <%= @listed.size %>, plus <%= pluralize(@earlier_count, "earlier message") %> in the conversation.</p>
+<% end %>
+<% @listed.each do |message| %>
+  <p style="color:#374151;border-left:3px solid #d1d5db;padding-left:10px;margin:12px 0;white-space:pre-wrap"><span style="color:#6b7280;font-size:13px"><%= message.user.display_name %></span><br><%= message.content.truncate(300) %></p>
+<% end %>
+<p>
+  <a href="<%= @action_url %>" style="background:#059669;color:#fff;padding:10px 16px;border-radius:6px;text-decoration:none">Reply in Messages</a>
+</p>
