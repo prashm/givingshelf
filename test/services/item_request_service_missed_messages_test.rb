@@ -25,17 +25,8 @@ class ItemRequestServiceMissedMessagesTest < ActiveSupport::TestCase
     end
   end
 
-  test "later messages in the same unread run don't schedule another check" do
+  test "every chat message schedules its own check; the job decides whether to send" do
     @service.queue_missed_messages_check!(chat(@owner, "First"))
-
-    assert_no_enqueued_jobs(only: MissedMessagesNotificationJob) do
-      @service.queue_missed_messages_check!(chat(@owner, "Second"))
-    end
-  end
-
-  test "a message after the recipient caught up starts a new run" do
-    first = chat(@owner, "First")
-    @service.mark_messages_read!(@requester, first.id)
     second = chat(@owner, "Second")
 
     assert_enqueued_with(job: MissedMessagesNotificationJob, args: [ second.id ]) do
@@ -43,22 +34,11 @@ class ItemRequestServiceMissedMessagesTest < ActiveSupport::TestCase
     end
   end
 
-  test "the recipient's own unread messages don't hold back a check" do
-    chat(@requester, "Unread by the owner")
-
-    assert_enqueued_with(job: MissedMessagesNotificationJob) do
-      @service.queue_missed_messages_check!(chat(@owner, "Reply"))
-    end
-  end
-
-  test "status-change events don't schedule a check, and don't count as unread" do
+  test "status-change events don't schedule a check" do
     event = @request.messages.create!(user: @owner, request_transition_status: :accepted)
 
     assert_no_enqueued_jobs(only: MissedMessagesNotificationJob) do
       @service.queue_missed_messages_check!(event)
-    end
-    assert_enqueued_with(job: MissedMessagesNotificationJob) do
-      @service.queue_missed_messages_check!(chat(@owner))
     end
   end
 

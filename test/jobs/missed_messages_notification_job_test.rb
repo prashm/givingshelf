@@ -37,12 +37,40 @@ class MissedMessagesNotificationJobTest < ActiveJob::TestCase
     end
   end
 
-  test "only the run's oldest unread message sends, so a run gets one email" do
+  test "a run of unread messages gets one email, from its first message's check" do
     first = chat(@owner, "First")
     second = chat(@owner, "Second")
 
-    assert_no_emails { MissedMessagesNotificationJob.perform_now(second.id) }
-    assert_emails(1) { MissedMessagesNotificationJob.perform_now(first.id) }
+    assert_emails(1) do
+      MissedMessagesNotificationJob.perform_now(first.id)
+      MissedMessagesNotificationJob.perform_now(second.id)
+    end
+  end
+
+  test "a run whose first check never ran still gets its email from a later message" do
+    chat(@owner, "Sent before checks existed, or its check was lost")
+    later = chat(@owner, "Anyone there?")
+
+    assert_emails(1) { MissedMessagesNotificationJob.perform_now(later.id) }
+    assert_equal "You have 2 unread messages about #{@request.item.title}", ActionMailer::Base.deliveries.last.subject
+  end
+
+  test "after the recipient reads the thread, a new run gets a new email" do
+    first = chat(@owner, "First")
+    MissedMessagesNotificationJob.perform_now(first.id)
+    ItemRequestService.new(@request).mark_messages_read!(@requester, first.id)
+    next_run = chat(@owner, "Back again")
+
+    assert_emails(1) { MissedMessagesNotificationJob.perform_now(next_run.id) }
+  end
+
+  test "the recipient's own messages don't count" do
+    chat(@requester, "From the recipient, unread by the owner")
+    message = chat(@owner, "From the owner")
+
+    MissedMessagesNotificationJob.perform_now(message.id)
+
+    assert_equal "You have 1 unread message about #{@request.item.title}", ActionMailer::Base.deliveries.last.subject
   end
 
   test "running again never sends a second email" do

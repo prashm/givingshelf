@@ -292,19 +292,13 @@ class ItemRequestService
       .update_all(read_at: now, updated_at: now)
   end
 
-  # GS-27: after a chat message, starts the wait for a "messages you may have missed" email when
-  # it's the first message the recipient hasn't read since they last caught up. Later messages in
-  # the same unread run don't start another wait, so a run gets at most one email, and nothing more
-  # is sent about the conversation until the recipient reads it.
+  # GS-27: after a chat message, schedules the check for a "messages you may have missed" email.
+  # Every message gets one; MissedMessagesNotificationJob sends for at most one per unread run, so
+  # a run whose own first check was lost still gets its email from a later one.
   def queue_missed_messages_check!(message)
     require_item_request!
     return if message.transition?
-
-    recipient = item_request.other_participant(message.user)
-    return if recipient.nil?
-
-    earlier_unread = item_request.messages.chat.unread.where.not(user_id: recipient.id).where.not(id: message.id)
-    return if earlier_unread.exists?
+    return if item_request.other_participant(message.user).nil?
 
     ActiveRecord.after_all_transactions_commit do
       MissedMessagesNotificationJob.set(wait: MissedMessagesNotificationJob::DELAY).perform_later(message.id)
