@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { fetchChatMessages, describeRequestEvent, eventNote } from '../../lib/itemRequestsApi';
 import { createSubscription } from '../../lib/actionCable';
 import { linkifyText } from '../../lib/textUtils';
+import { useTabTitleNotifier } from '../../hooks/useTabTitleNotifier';
 
 const ROLE_LABELS = { requester: 'requester', owner: 'owner', donor: 'donor' };
 
@@ -34,6 +35,8 @@ const ChatSection = ({ itemRequestId, currentUser, otherUser, writable = true, c
   const typingIndicatorTimeoutRef = useRef(null);
   const onEventRef = useRef(onEvent);
   onEventRef.current = onEvent;
+  // Flashes the tab title when the other person messages while this tab is in the background
+  const notifyTabTitle = useTabTitleNotifier();
 
   // Reload the thread when the request's status changes (not on the first render: the effect below
   // loads it then), keeping any message that arrived live meanwhile.
@@ -81,6 +84,7 @@ const ChatSection = ({ itemRequestId, currentUser, otherUser, writable = true, c
               if (data.type === 'message' && data.message) {
                 setMessages(prev => (prev.some(m => m.id === data.message.id) ? prev : [...prev, data.message]));
                 if (data.message.event && onEventRef.current) onEventRef.current(data.message);
+                if (!data.message.event && data.message.user_id !== currentUser.id) notifyTabTitle();
               } else if (data.type === 'typing' && data.user_id === otherUser?.id) {
                 // Handle typing indicator from other user
                 if (data.is_typing) {
