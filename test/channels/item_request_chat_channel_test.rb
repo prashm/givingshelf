@@ -25,44 +25,38 @@ class ItemRequestChatChannelTest < ActionCable::Channel::TestCase
     assert_equal({ "type" => "error", "message" => "This conversation is closed" }, transmissions.last)
   end
 
-  test "emails the recipient when they don't have the chat open" do
+  test "a message starts the wait for a missed-messages email" do
     request = item_requests(:one)
     stub_connection current_user: users(:one)
     subscribe item_request_id: request.id
 
-    assert_enqueued_with(job: MessageNotificationJob) do
+    assert_enqueued_with(job: MissedMessagesNotificationJob) do
       perform :receive, "content" => "Still available?"
     end
   end
 
-  test "doesn't email the recipient while they have the chat open" do
+  test "mark_read marks the other participant's messages read up to the given one" do
     request = item_requests(:one)
-    mark_present(request, users(:two))
-    stub_connection current_user: users(:one)
+    seen = request.messages.create!(user: users(:one), content: "Seen")
+    unseen = request.messages.create!(user: users(:one), content: "Not seen yet")
+    stub_connection current_user: users(:two)
     subscribe item_request_id: request.id
 
-    assert_no_enqueued_jobs(only: MessageNotificationJob) do
-      perform :receive, "content" => "Still available?"
-    end
+    perform :mark_read, "up_to_id" => seen.id
+
+    assert seen.reload.read_at
+    assert_nil unseen.reload.read_at
   end
 
-  test "emails the recipient once their open chat has gone quiet" do
+  test "mark_read ignores a missing or invalid id" do
     request = item_requests(:one)
-    mark_present(request, users(:two))
-    stub_connection current_user: users(:one)
+    message = request.messages.create!(user: users(:one), content: "Hello")
+    stub_connection current_user: users(:two)
     subscribe item_request_id: request.id
 
-    travel ItemRequestPresenceChannel::STALE_AFTER + 1.second do
-      assert_enqueued_with(job: MessageNotificationJob) do
-        perform :receive, "content" => "Still available?"
-      end
-    end
-  end
+    perform :mark_read, "up_to_id" => "abc"
+    perform :mark_read, {}
 
-  private
-
-  # Records `user` as having the request's chat open, as their presence subscription does.
-  def mark_present(request, user)
-    ItemRequestPresenceChannel.store.touch(request.id, "#{user.id}:window", Time.current)
+    assert_nil message.reload.read_at
   end
 end

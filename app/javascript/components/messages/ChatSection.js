@@ -31,6 +31,9 @@ const ChatSection = ({ itemRequestId, currentUser, otherUser, writable = true, c
   const chatSubscriptionRef = useRef(null);
   const presenceSubscriptionRef = useRef(null);
   const heartbeatIntervalRef = useRef(null);
+  // Newest message id in the thread, and the newest one reported to the server as read (GS-27)
+  const latestMessageIdRef = useRef(0);
+  const markedReadIdRef = useRef(0);
   const typingTimeoutRef = useRef(null);
   const typingIndicatorTimeoutRef = useRef(null);
   const onEventRef = useRef(onEvent);
@@ -57,6 +60,28 @@ const ChatSection = ({ itemRequestId, currentUser, otherUser, writable = true, c
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages]);
 
+  // Tells the server this user has now seen the thread up to its newest message (GS-27), so they
+  // aren't emailed about messages they've read. Only while the tab is visible: a message that
+  // arrives in a background tab stays unread until the user comes back to it.
+  const markRead = () => {
+    const upToId = latestMessageIdRef.current;
+    if (document.hidden || !chatSubscriptionRef.current || upToId <= markedReadIdRef.current) return;
+
+    // perform() returns false when the socket is down; the `connected` callback retries then.
+    if (chatSubscriptionRef.current.perform('mark_read', { up_to_id: upToId }) !== false) {
+      markedReadIdRef.current = upToId;
+    }
+  };
+
+  // Coming back to the tab reads what arrived while it was in the background
+  useEffect(() => {
+    const handleVisibilityChange = () => {
+      if (!document.hidden) markRead();
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
+  }, []);
+
   // Fetch chat history and subscribe to channels on mount
   useEffect(() => {
     if (!itemRequestId || !currentUser) return;
@@ -69,6 +94,7 @@ const ChatSection = ({ itemRequestId, currentUser, otherUser, writable = true, c
         // Fetch chat history
         const chatHistory = await fetchChatMessages(itemRequestId);
         setMessages(chatHistory);
+        latestMessageIdRef.current = chatHistory.reduce((max, m) => Math.max(max, m.id), 0);
 
         // Subscribe to chat channel
         chatSubscriptionRef.current = createSubscription(
@@ -79,9 +105,14 @@ const ChatSection = ({ itemRequestId, currentUser, otherUser, writable = true, c
           {
             connected: () => {
               setIsSubscribed(true);
+              markRead();
             },
             received: (data) => {
               if (data.type === 'message' && data.message) {
+                if (data.message.user_id !== currentUser.id) {
+                  latestMessageIdRef.current = Math.max(latestMessageIdRef.current, data.message.id);
+                  markRead();
+                }
                 setMessages(prev => (prev.some(m => m.id === data.message.id) ? prev : [...prev, data.message]));
                 if (data.message.event && onEventRef.current) onEventRef.current(data.message);
                 if (!data.message.event && data.message.user_id !== currentUser.id) notifyTabTitle();

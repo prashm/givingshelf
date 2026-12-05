@@ -1,5 +1,3 @@
-require "net/smtp"
-
 # Emails the person a request's status change affects (GS-11). ItemRequestService queues it after
 # the change commits, once per transition event.
 #
@@ -14,8 +12,7 @@ class RequestEventNotificationJob < ApplicationJob
 
   # The mail server being briefly unreachable. Retrying is safe: emails already sent are recorded
   # and skipped.
-  retry_on Net::OpenTimeout, Net::ReadTimeout, Net::SMTPServerBusy, Errno::ECONNREFUSED, Errno::ECONNRESET,
-    wait: :polynomially_longer, attempts: 5
+  retry_on(*MAIL_DELIVERY_ERRORS, wait: :polynomially_longer, attempts: 5)
 
   def perform(event_id, notice_kind = nil, request_ids = [])
     event = Message.find_by(id: event_id)
@@ -56,17 +53,5 @@ class RequestEventNotificationJob < ApplicationJob
       next if request.requester_id == event.user_id
       send_once(request.requester, event, kind) { RequestEventMailer.item_notice(kind, request, event) }
     end
-  end
-
-  # Sends the mail the block builds, unless `user` was already sent this one. The record and the
-  # send share a transaction: if sending fails, the record rolls back and the job fails, so a retry
-  # sends it. The unique index on the record stops a second or parallel run from sending it again.
-  def send_once(user, notifiable, kind)
-    UserNotification.transaction do
-      UserNotification.create!(user: user, notifiable: notifiable, kind: kind, sent_at: Time.current)
-      yield.deliver_now
-    end
-  rescue ActiveRecord::RecordNotUnique
-    nil
   end
 end

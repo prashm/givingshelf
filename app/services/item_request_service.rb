@@ -282,6 +282,35 @@ class ItemRequestService
     end
   end
 
+  # GS-27: marks what `reader` has now seen in this thread as read: every message up to `up_to_id`
+  # that someone else wrote. Read state belongs to the thread, so reading in one window or device
+  # counts everywhere.
+  def mark_messages_read!(reader, up_to_id)
+    require_item_request!
+    now = Time.current
+    item_request.messages.unread.where.not(user_id: reader.id).where(id: ..up_to_id)
+      .update_all(read_at: now, updated_at: now)
+  end
+
+  # GS-27: after a chat message, starts the wait for a "messages you may have missed" email when
+  # it's the first message the recipient hasn't read since they last caught up. Later messages in
+  # the same unread run don't start another wait, so a run gets at most one email, and nothing more
+  # is sent about the conversation until the recipient reads it.
+  def queue_missed_messages_check!(message)
+    require_item_request!
+    return if message.transition?
+
+    recipient = item_request.other_participant(message.user)
+    return if recipient.nil?
+
+    earlier_unread = item_request.messages.chat.unread.where.not(user_id: recipient.id).where.not(id: message.id)
+    return if earlier_unread.exists?
+
+    ActiveRecord.after_all_transactions_commit do
+      MissedMessagesNotificationJob.set(wait: MissedMessagesNotificationJob::DELAY).perform_later(message.id)
+    end
+  end
+
   def requests_for_user(user, type)
     item_requests = []
     case type

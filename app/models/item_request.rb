@@ -118,6 +118,12 @@ class ItemRequest < ApplicationRecord
     owner_id.present? && !(cancelled? || declined? || completed?)
   end
 
+  # The other side of the conversation from `user`: the owner for the requester and vice versa.
+  # Nil when there is no one there, such as on an ownerless wish.
+  def other_participant(user)
+    user.id == requester_id ? owner : requester
+  end
+
   # The other requests for the same item.
   def other_requests
     item.item_requests.where.not(id: id)
