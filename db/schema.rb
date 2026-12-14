@@ -42,6 +42,41 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_04_200000) do
     t.index ["blob_id", "variation_digest"], name: "index_active_storage_variant_records_uniqueness", unique: true
   end
 
+  create_table "ai_calls", force: :cascade do |t|
+    t.string "feature_key", null: false
+    t.string "model"
+    t.bigint "user_id"
+    t.bigint "community_group_id"
+    t.string "status", null: false
+    t.integer "input_tokens", default: 0, null: false
+    t.integer "output_tokens", default: 0, null: false
+    t.integer "cache_read_input_tokens", default: 0, null: false
+    t.integer "cache_creation_input_tokens", default: 0, null: false
+    t.decimal "estimated_cost_usd", precision: 12, scale: 6
+    t.integer "latency_ms"
+    t.string "stop_reason"
+    t.string "error_class"
+    t.string "request_id"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["community_group_id"], name: "index_ai_calls_on_community_group_id"
+    t.index ["feature_key", "created_at"], name: "index_ai_calls_on_feature_key_and_created_at"
+    t.index ["user_id", "feature_key", "created_at"], name: "index_ai_calls_on_user_id_and_feature_key_and_created_at"
+    t.index ["user_id"], name: "index_ai_calls_on_user_id"
+  end
+
+  create_table "ai_features", force: :cascade do |t|
+    t.string "key", null: false
+    t.string "description"
+    t.boolean "enabled", default: false, null: false
+    t.string "model", null: false
+    t.integer "daily_limit_per_user", default: 20, null: false
+    t.integer "trusted_daily_limit_per_user", default: 50, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["key"], name: "index_ai_features_on_key", unique: true
+  end
+
   create_table "community_group_memberships", force: :cascade do |t|
     t.bigint "user_id", null: false
     t.bigint "community_group_id", null: false
@@ -252,6 +287,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_04_200000) do
 
   add_foreign_key "active_storage_attachments", "active_storage_blobs", column: "blob_id"
   add_foreign_key "active_storage_variant_records", "active_storage_blobs", column: "blob_id"
+  add_foreign_key "ai_calls", "community_groups", on_delete: :nullify
+  add_foreign_key "ai_calls", "users", on_delete: :nullify
   add_foreign_key "community_group_memberships", "community_groups"
   add_foreign_key "community_group_memberships", "group_membership_requests"
   add_foreign_key "community_group_memberships", "sub_groups"
