@@ -1,4 +1,4 @@
-# GS-18: one attempted model call, logged by AiClient whether it succeeded, failed or was blocked.
+# GS-18: one attempted model call, logged by AiService whether it succeeded, failed or was blocked.
 class AiCall < ApplicationRecord
   belongs_to :user, optional: true
   belongs_to :community_group, optional: true

@@ -1,7 +1,8 @@
 require "test_helper"
 
-# GS-18. The SDK is replaced by FakeSdk: no test makes a real API call.
-class AiClientTest < ActiveSupport::TestCase
+# GS-18. Runs through the real ClaudeAiClient with its SDK replaced by FakeSdk: no test makes a real
+# API call.
+class AiServiceTest < ActiveSupport::TestCase
   Usage = Struct.new(:input_tokens, :output_tokens, :cache_read_input_tokens, :cache_creation_input_tokens, keyword_init: true)
   Message = Struct.new(:usage, :stop_reason, :model, :content, keyword_init: true)
 
@@ -29,6 +30,7 @@ class AiClientTest < ActiveSupport::TestCase
   def setup
     @previous_key = ENV["ANTHROPIC_API_KEY"]
     ENV["ANTHROPIC_API_KEY"] = "test-key"
+    GivingShelf::AiProcessors.reset!
     @user = users(:one)
     @user.update_column(:trust_score, 10)
     @group = community_groups(:one)
@@ -38,6 +40,7 @@ class AiClientTest < ActiveSupport::TestCase
 
   def teardown
     ENV["ANTHROPIC_API_KEY"] = @previous_key
+    GivingShelf::AiProcessors.reset!
   end
 
   def fake_message(stop_reason: :end_turn, input: 1000, output: 500, cache_read: 2000, cache_write: 100)
@@ -48,8 +51,12 @@ class AiClientTest < ActiveSupport::TestCase
     )
   end
 
+  def claude(sdk)
+    GivingShelf::AiProcessors::ClaudeAiClient.new(sdk: sdk)
+  end
+
   def client(sdk, user: @user)
-    AiClient.new(feature: :test_feature, user: user, group: @group, sdk: sdk)
+    AiService.new(feature: :test_feature, user: user, group: @group, client: claude(sdk))
   end
 
   def api_error(status, type, error_code: nil)
@@ -111,11 +118,11 @@ class AiClientTest < ActiveSupport::TestCase
     @feature.update!(enabled: false)
     sdk = FakeSdk.new(response: fake_message)
 
-    assert_raises(AiClient::Disabled) { client(sdk).create_message(**PARAMS) }
+    assert_raises(AiService::Disabled) { client(sdk).create_message(**PARAMS) }
 
     assert_empty sdk.calls
     assert AiCall.last.status_blocked?
-    assert_equal "AiClient::Disabled", AiCall.last.error_class
+    assert_equal "AiService::Disabled", AiCall.last.error_class
   end
 
   test "turning a feature off stops the very next call" do
@@ -125,14 +132,14 @@ class AiClientTest < ActiveSupport::TestCase
 
     @feature.update!(enabled: false)
 
-    assert_raises(AiClient::Disabled) { ai.create_message(**PARAMS) }
+    assert_raises(AiService::Disabled) { ai.create_message(**PARAMS) }
     assert_equal 1, sdk.calls.size
   end
 
   test "an unknown feature is blocked" do
     sdk = FakeSdk.new(response: fake_message)
-    assert_raises(AiClient::Disabled) do
-      AiClient.new(feature: :no_such_feature, user: @user, sdk: sdk).create_message(**PARAMS)
+    assert_raises(AiService::Disabled) do
+      AiService.new(feature: :no_such_feature, user: @user, client: claude(sdk)).create_message(**PARAMS)
     end
     assert_empty sdk.calls
     assert_equal "no_such_feature", AiCall.last.feature_key
@@ -144,11 +151,11 @@ class AiClientTest < ActiveSupport::TestCase
     sdk = FakeSdk.new(response: fake_message)
     2.times { client(sdk).create_message(**PARAMS) }
 
-    assert_raises(AiClient::LimitReached) { client(sdk).create_message(**PARAMS) }
+    assert_raises(AiService::LimitReached) { client(sdk).create_message(**PARAMS) }
 
     assert_equal 2, sdk.calls.size
     assert AiCall.last.status_blocked?
-    assert_equal "AiClient::LimitReached", AiCall.last.error_class
+    assert_equal "AiService::LimitReached", AiCall.last.error_class
   end
 
   test "failed calls count toward the limit, blocked calls and earlier days do not" do
@@ -159,7 +166,7 @@ class AiClientTest < ActiveSupport::TestCase
     sdk = FakeSdk.new(response: fake_message)
 
     client(sdk).create_message(**PARAMS)
-    assert_raises(AiClient::LimitReached) { client(sdk).create_message(**PARAMS) }
+    assert_raises(AiService::LimitReached) { client(sdk).create_message(**PARAMS) }
   end
 
   test "limits are per user" do
@@ -171,11 +178,11 @@ class AiClientTest < ActiveSupport::TestCase
   end
 
   test "trusted users get the higher limit" do
-    @user.update_column(:trust_score, AiClient::TRUSTED_SCORE)
+    @user.update_column(:trust_score, AiService::TRUSTED_SCORE)
     sdk = FakeSdk.new(response: fake_message)
 
     4.times { client(sdk).create_message(**PARAMS) }
-    assert_raises(AiClient::LimitReached) { client(sdk).create_message(**PARAMS) }
+    assert_raises(AiService::LimitReached) { client(sdk).create_message(**PARAMS) }
     assert_equal 4, sdk.calls.size
   end
 
@@ -184,7 +191,7 @@ class AiClientTest < ActiveSupport::TestCase
   test "a reached spend limit (a 429) raises Unavailable and is logged with its cause and request id" do
     sdk = FakeSdk.new(error: api_error(429, "rate_limit_error", error_code: "enforced_spend_limit_reached"))
 
-    assert_raises(AiClient::Unavailable) { client(sdk).create_message(**PARAMS) }
+    assert_raises(GivingShelf::AiProcessors::Unavailable) { client(sdk).create_message(**PARAMS) }
 
     call = AiCall.last
     assert call.status_error?
@@ -196,13 +203,13 @@ class AiClientTest < ActiveSupport::TestCase
   test "rate limit errors raise Unavailable" do
     sdk = FakeSdk.new(error: api_error(429, "rate_limit_error"))
 
-    assert_raises(AiClient::Unavailable) { client(sdk).create_message(**PARAMS) }
+    assert_raises(GivingShelf::AiProcessors::Unavailable) { client(sdk).create_message(**PARAMS) }
     assert_equal "Anthropic::Errors::RateLimitError", AiCall.last.error_class
   end
 
   test "overloaded and server errors raise Unavailable" do
     [ [ 529, "overloaded_error" ], [ 500, "api_error" ] ].each do |status, type|
-      assert_raises(AiClient::Unavailable) { client(FakeSdk.new(error: api_error(status, type))).create_message(**PARAMS) }
+      assert_raises(GivingShelf::AiProcessors::Unavailable) { client(FakeSdk.new(error: api_error(status, type))).create_message(**PARAMS) }
     end
     assert_equal %w[Anthropic::Errors::OverloadedError Anthropic::Errors::InternalServerError],
                  AiCall.order(:id).last(2).map(&:error_class)
@@ -211,7 +218,7 @@ class AiClientTest < ActiveSupport::TestCase
   test "connection errors and timeouts raise Unavailable" do
     url = URI("https://api.anthropic.com/v1/messages")
     [ Anthropic::Errors::APIConnectionError.new(url: url), Anthropic::Errors::APITimeoutError.new(url: url) ].each do |error|
-      assert_raises(AiClient::Unavailable) { client(FakeSdk.new(error: error)).create_message(**PARAMS) }
+      assert_raises(GivingShelf::AiProcessors::Unavailable) { client(FakeSdk.new(error: error)).create_message(**PARAMS) }
     end
     assert AiCall.last.status_error?
   end
@@ -219,16 +226,16 @@ class AiClientTest < ActiveSupport::TestCase
   test "invalid requests raise BadRequest" do
     sdk = FakeSdk.new(error: api_error(400, "invalid_request_error"))
 
-    assert_raises(AiClient::BadRequest) { client(sdk).create_message(**PARAMS) }
+    assert_raises(GivingShelf::AiProcessors::BadRequest) { client(sdk).create_message(**PARAMS) }
     assert_equal "Anthropic::Errors::BadRequestError", AiCall.last.error_class
   end
 
-  test "authentication errors raise the general AiClient::Error" do
+  test "authentication errors raise the general AiProcessors::Error" do
     sdk = FakeSdk.new(error: api_error(401, "authentication_error"))
 
-    error = assert_raises(AiClient::Error) { client(sdk).create_message(**PARAMS) }
-    refute_kind_of AiClient::Unavailable, error
-    refute_kind_of AiClient::BadRequest, error
+    error = assert_raises(GivingShelf::AiProcessors::Error) { client(sdk).create_message(**PARAMS) }
+    refute_kind_of GivingShelf::AiProcessors::Unavailable, error
+    refute_kind_of GivingShelf::AiProcessors::BadRequest, error
   end
 
   # --- missing API key ---
@@ -237,16 +244,32 @@ class AiClientTest < ActiveSupport::TestCase
     ENV.delete("ANTHROPIC_API_KEY")
     sdk = FakeSdk.new(response: fake_message)
 
-    refute AiClient.available?(:test_feature)
-    assert_raises(AiClient::Unavailable) { client(sdk).create_message(**PARAMS) }
+    refute AiService.available?(:test_feature)
+    assert_raises(GivingShelf::AiProcessors::Unavailable) { client(sdk).create_message(**PARAMS) }
     assert_empty sdk.calls
     assert AiCall.last.status_blocked?
   end
 
   test "available? needs both the key and an enabled feature" do
-    assert AiClient.available?(:test_feature)
-    refute AiClient.available?(:no_such_feature)
+    assert AiService.available?(:test_feature)
+    refute AiService.available?(:no_such_feature)
     @feature.update!(enabled: false)
-    refute AiClient.available?(:test_feature)
+    refute AiService.available?(:test_feature)
+  end
+
+  test "a blocked call with no key is logged as Unavailable" do
+    ENV.delete("ANTHROPIC_API_KEY")
+    assert_raises(GivingShelf::AiProcessors::Unavailable) { client(FakeSdk.new(response: fake_message)).create_message(**PARAMS) }
+    assert_equal "GivingShelf::AiProcessors::Unavailable", AiCall.last.error_class
+  end
+
+  test "every error, including Disabled and LimitReached, can be rescued as AiProcessors::Error" do
+    assert_operator AiService::Disabled, :<, GivingShelf::AiProcessors::Error
+    assert_operator AiService::LimitReached, :<, GivingShelf::AiProcessors::Error
+  end
+
+  test "the client comes from the provider of the feature's model" do
+    assert_instance_of GivingShelf::AiProcessors::ClaudeAiClient, AiService.client_for("claude-opus-5-5")
+    assert_same AiService.client_for("claude-opus-5-5"), AiService.client_for("claude-haiku-5-5")
   end
 end

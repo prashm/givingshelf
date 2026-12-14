@@ -30,7 +30,7 @@ ActiveAdmin.register AiFeature do
       f.input :model, as: :select, collection: AiPricing.models, include_blank: false
       f.input :daily_limit_per_user
       f.input :trusted_daily_limit_per_user,
-              hint: "For users with a trust score of #{AiClient::TRUSTED_SCORE} or more"
+              hint: "For users with a trust score of #{AiService::TRUSTED_SCORE} or more"
     end
     f.actions
   end

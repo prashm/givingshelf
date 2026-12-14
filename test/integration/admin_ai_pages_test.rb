@@ -10,7 +10,7 @@ class AdminAiPagesTest < ActionDispatch::IntegrationTest
     AiCall.create!(feature_key: "photo_listing", model: "claude-opus-5-5", user: @admin, status: :ok,
                    input_tokens: 1200, output_tokens: 300, estimated_cost_usd: 0.0108, latency_ms: 850,
                    stop_reason: "end_turn")
-    AiCall.create!(feature_key: "photo_listing", user: @admin, status: :blocked, error_class: "AiClient::LimitReached")
+    AiCall.create!(feature_key: "photo_listing", user: @admin, status: :blocked, error_class: "AiService::LimitReached")
   end
 
   test "AI usage page shows totals per feature" do
@@ -23,7 +23,7 @@ class AdminAiPagesTest < ActionDispatch::IntegrationTest
   test "AI calls and AI features index pages render" do
     get "/admin/ai_calls"
     assert_response :success
-    assert_includes response.body, "AiClient::LimitReached"
+    assert_includes response.body, "AiService::LimitReached"
 
     get "/admin/ai_features"
     assert_response :success

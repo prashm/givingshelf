@@ -1,4 +1,4 @@
-# GS-18: switches and limits for one AI feature (see AiClient). Read fresh on every call, so turning a
+# GS-18: switches and limits for one AI feature (see AiService). Read fresh on every call, so turning a
 # feature off in ActiveAdmin stops its calls immediately.
 class AiFeature < ApplicationRecord
   KEY_FORMAT = /\A[a-z][a-z0-9_]*\z/
@@ -16,6 +16,6 @@ class AiFeature < ApplicationRecord
 
   # The daily call limit that applies to +user+: the higher one for trusted users.
   def daily_limit_for(user)
-    AiClient.trusted?(user) ? trusted_daily_limit_per_user : daily_limit_per_user
+    AiService.trusted?(user) ? trusted_daily_limit_per_user : daily_limit_per_user
   end
 end

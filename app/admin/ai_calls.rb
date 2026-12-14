@@ -1,4 +1,4 @@
-# GS-18: read-only log of every attempted AI call, written by AiClient.
+# GS-18: read-only log of every attempted AI call, written by AiService.
 ActiveAdmin.register AiCall do
   menu parent: "AI", label: "AI calls"
   actions :index, :show

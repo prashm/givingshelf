@@ -1,4 +1,5 @@
-# GS-18: per-model prices from config/ai_pricing.yml, for estimating the cost of a call.
+# GS-18: the models an AiFeature can use, from config/ai_pricing.yml: each model's provider (which
+# picks its client in GivingShelf::AiProcessors) and prices, for estimating the cost of a call.
 module AiPricing
   PER_MILLION = 1_000_000
 
@@ -8,6 +9,10 @@ module AiPricing
 
   def self.models
     table.keys
+  end
+
+  def self.provider_for(model)
+    table.fetch(model.to_s) { raise ArgumentError, "#{model.inspect} is not in config/ai_pricing.yml" }.fetch("provider")
   end
 
   # Estimated USD cost for the given token counts, or nil for a model with no price.

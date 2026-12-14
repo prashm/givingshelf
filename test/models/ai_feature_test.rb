@@ -30,10 +30,10 @@ class AiFeatureTest < ActiveSupport::TestCase
     f = feature(daily_limit_per_user: 5, trusted_daily_limit_per_user: 9)
     user = users(:one)
 
-    user.trust_score = AiClient::TRUSTED_SCORE - 1
+    user.trust_score = AiService::TRUSTED_SCORE - 1
     assert_equal 5, f.daily_limit_for(user)
 
-    user.trust_score = AiClient::TRUSTED_SCORE
+    user.trust_score = AiService::TRUSTED_SCORE
     assert_equal 9, f.daily_limit_for(user)
   end
 end

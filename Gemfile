@@ -51,7 +51,7 @@ gem "openssl"
 gem "redis", "~> 6.1"
 gem "sentry-ruby"
 gem "sentry-rails"
-# GS-18: official Anthropic SDK; every call goes through AiClient
+# GS-18: official Anthropic SDK; every call goes through AiService
 gem "anthropic"
 gem "jwt"
 gem "stackprof"
